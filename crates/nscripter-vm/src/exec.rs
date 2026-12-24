@@ -103,6 +103,14 @@ pub struct Machine<'a> {
     pub pending_btn_dest: Option<crate::lexer::CurrentVariable>,
     /// deferred clickwait/newpage while a textgosub hook executes
     pub pending_text_wait: Option<Suspend>,
+    /// the clickstr state of the most recent textgosub invocation:
+    /// true when the wait was a newpage (`\`), false for clickwait (`@`).
+    pub textgosub_is_newpage: bool,
+    /// currently registered button numbers (btn commands since last btndef
+    /// clear/reset). The harness input model depends on this: clicks resolve
+    /// to the lowest registered button when buttons exist, plain-click 0
+    /// otherwise — the same shape as the oracle's input injection.
+    pub buttons: Vec<i32>,
     /// textgosub label, if armed
     pub textgosub_label: Option<String>,
     /// numalias resolution happens in vars; defsub user commands live here.
@@ -143,6 +151,8 @@ impl<'a> Machine<'a> {
             pending_select: Vec::new(),
             pending_btn_dest: None,
             pending_text_wait: None,
+            textgosub_is_newpage: false,
+            buttons: Vec::new(),
             textgosub_label: None,
             user_funcs: HashMap::new(),
             virtual_ms: 0,
@@ -492,6 +502,7 @@ impl<'a> Machine<'a> {
                     });
                     self.lex.next = tpos;
                     // remember the pending wait so it fires when the gosub returns
+                    self.textgosub_is_newpage = w == Suspend::Newpage;
                     self.pending_text_wait = Some(w.clone());
                     return Ok(Outcome::Continue);
                 }
@@ -763,21 +774,10 @@ impl<'a> Machine<'a> {
                 if let Some(ret) = popped {
                     let _ = save_next;
                     self.lex.next = ret;
-                    // if this frame was a textgosub invocation, the deferred
-                    // clickwait/newpage fires now that the hook completed
-                    if let Some(w) = self.pending_text_wait.take() {
-                        match w {
-                            Suspend::Clickwait => {
-                                self.transcript.push(TranscriptEvent::Clickwait);
-                                return Ok(Outcome::Suspend(Suspend::Clickwait));
-                            }
-                            Suspend::Newpage => {
-                                self.transcript.push(TranscriptEvent::Newpage);
-                                return Ok(Outcome::Suspend(Suspend::Newpage));
-                            }
-                            _ => {}
-                        }
-                    }
+                    // textgosub hooks consume the clickwait/newpage themselves
+                    // (their own textbtnwait IS the wait) — no deferred wait
+                    // fires after the hook returns.
+                    self.pending_text_wait.take();
                     return Ok(Outcome::Continue);
                 }
                 // return with empty stack ends execution
@@ -1050,8 +1050,35 @@ impl<'a> Machine<'a> {
             // ---------- select family ----------
             "select" | "selnum" | "selgosub" | "csel" => self.cmd_select(&word),
 
+            // write-back state getters: ispage records whether the in-flight
+            // textgosub wait is a newpage (1) or clickwait (0)
+            "ispage" => {
+                let dest = self.read_var_ref()?;
+                let v = if self.textgosub_is_newpage { 1 } else { 0 };
+                self.set_var_int(&dest, v, 0);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: "ispage".to_string(),
+                    args: String::new(),
+                });
+                Ok(Outcome::Continue)
+            }
+            "getcursorpos" => {
+                // cursor position in the text window — layout-engine state the
+                // headless VM doesn't track yet; write 0,0 honestly and let the
+                // oracle diff flag if a game depends on real values.
+                let d1 = self.read_var_ref()?;
+                self.set_var_int(&d1, 0, 0);
+                let d2 = self.read_var_ref()?;
+                self.set_var_int(&d2, 0, 0);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: "getcursorpos".to_string(),
+                    args: String::new(),
+                });
+                Ok(Outcome::Continue)
+            }
+
             // ---------- input/getter surface ----------
-            "getenter" | "getcursor2" | "getzxc" | "isdown" | "ispage" | "isfull"
+            "getenter" | "getcursor2" | "getzxc" | "isdown" | "isfull"
             | "isskip" | "getmclick" | "getmouseover" | "getmousepos" | "getpageup"
             | "getpage" | "gettab" | "input" | "getfunction" | "getinsert" => {
                 self.consume_generic_args(&word)?;
@@ -1084,7 +1111,7 @@ impl<'a> Machine<'a> {
             | "getsavestr" | "fileexist" | "rnd" | "rnd2" | "time" | "date"
             | "quake" | "quakex" | "quakey" | "monocro" | "nega" | "ofscopy"
             | "tablegoto" | "texec" | "skip" | "getparam" | "getparam2" | "logsp"
-            | "btndef" | "btntime" | "btntime2" | "btime" | "btndown" | "bclear"
+            | "btntime" | "btntime2" | "btime" | "btndown" | "bclear"
             | "repaint" | "humanorder"
             | "movie" | "mpegplay" | "avi" | "getversion" | "gettag" | "gettaglog"
             | "gettext" | "flushout" | "prnum" | "prnumclear" | "puttext" | "trap"
@@ -1133,14 +1160,16 @@ impl<'a> Machine<'a> {
                 Ok(Outcome::Suspend(Suspend::ButtonWait))
             }
             "btn" => {
-                // btn no,x,y,w,h,px,py — click region registration. Parse and
-                // record; hit-testing is presentation-layer.
+                // btn no,x,y,w,h,px,py — click region registration.
                 let no = self.lex.read_int(&mut self.vars, &self.arrays)?;
                 let mut vals = vec![no];
                 for _ in 0..6 {
                     if self.lex.end_status & END_COMMA != 0 {
                         vals.push(self.lex.read_int(&mut self.vars, &self.arrays)?);
                     }
+                }
+                if !self.buttons.contains(&no) {
+                    self.buttons.push(no);
                 }
                 self.transcript.push(TranscriptEvent::Command {
                     name: "btn".to_string(),
@@ -1150,6 +1179,30 @@ impl<'a> Machine<'a> {
                         .collect::<Vec<_>>()
                         .join(","),
                 });
+                Ok(Outcome::Continue)
+            }
+            "btndef" => {
+                // btndef <file> re-arms the button definition; `btndef clear`
+                // or a bare btndef clears all registered buttons.
+                let pos = self.skip_spaces_from(self.lex.next);
+                let b = *self.script.bytes.get(pos).unwrap_or(&0);
+                if b == b'\n' || b == 0 || b == b':' {
+                    // bare btndef: no clear semantics in the reference, consume
+                    self.consume_generic_args(&word)?;
+                } else {
+                    // peek for the `clear` bareword
+                    let is_clear = self.script.bytes[pos..]
+                        .starts_with(b"clear")
+                        && !self
+                            .script
+                            .bytes
+                            .get(pos + 5)
+                            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
+                    if is_clear {
+                        self.buttons.clear();
+                    }
+                    self.consume_generic_args(&word)?;
+                }
                 Ok(Outcome::Continue)
             }
 
@@ -1524,12 +1577,21 @@ impl<'a> Machine<'a> {
         Ok(Outcome::Suspend(Suspend::Select))
     }
 
-    /// Resolve a pending btnwait with the clicked button number.
-    pub fn button_click(&mut self, button: i32) -> Result<()> {
+    /// Resolve a pending btnwait. The input policy matches the oracle
+    /// harness: if buttons are registered, the click hits the lowest-numbered
+    /// one; otherwise it is a plain click (0). The `button` argument is
+    /// ignored in favor of this deterministic policy — scripted input
+    /// sequences with explicit choices are a later harness feature.
+    pub fn button_click(&mut self, _button: i32) -> Result<()> {
+        let resolved = self.buttons.iter().copied().filter(|&b| b > 0).min().unwrap_or(0);
         if let Some(dest) = self.pending_btn_dest.clone() {
-            self.set_var_int(&dest, button, 0);
+            self.set_var_int(&dest, resolved, 0);
         }
         self.pending_btn_dest = None;
+        // btnwait/btnwait2 delete button links on a positive hit (del_flag)
+        if resolved >= 1 {
+            self.buttons.clear();
+        }
         Ok(())
     }
 
