@@ -428,6 +428,7 @@ name = "nscripter-vm"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "encoding_rs",
  "image",
  "nscripter-core",
  "nscripter-formats",
