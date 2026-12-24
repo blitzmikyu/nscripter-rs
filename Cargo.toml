@@ -1,0 +1,43 @@
+[workspace]
+members = [
+  "crates/nscripter-core",
+  "crates/nscripter-formats",
+  "crates/nscripter-vm",
+  "crates/nscripter-runtime",
+  "crates/nscripter-ffi",
+  "crates/nscripter-cli",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "MPL-2.0"
+repository = "https://github.com/blitzmikyu/nscripter-rs"
+
+[workspace.lints.clippy]
+# Preserve explicit offsets and row/column formulas in indexed data layouts.
+identity_op = "allow"
+erasing_op = "allow"
+
+[workspace.dependencies]
+nscripter-core = { path = "crates/nscripter-core" }
+nscripter-formats = { path = "crates/nscripter-formats" }
+nscripter-vm = { path = "crates/nscripter-vm" }
+nscripter-runtime = { path = "crates/nscripter-runtime" }
+nscripter-ffi = { path = "crates/nscripter-ffi" }
+
+anyhow = "1"
+thiserror = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+byteorder = "1"
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+ab_glyph = "0.2"
+flate2 = "1"
+bzip2 = "0.4"
+sha2 = "0.10"
+
+[profile.release]
+debug = false

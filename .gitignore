@@ -1,0 +1,31 @@
+/target
+**/*.rs.bk
+Cargo.lock.bak
+
+# python
+__pycache__/
+*.pyc
+*.pyo
+
+# local game data, extraction workspaces, and evidence must never be committed.
+workspace/
+games/
+game-sources/
+evidence/
+dist/
+*.nsa
+*.NSA
+*.sar
+*.SAR
+nscript.dat
+*.ttf
+*.otf
+*.ttc
+*.otc
+
+# oracle harness scratch (GPL oracle artifacts stay outside the repo)
+oracle-build/
+
+# build artifacts (regenerable)
+tools/__pycache__/
+tests/__pycache__/

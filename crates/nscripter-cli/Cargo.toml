@@ -1,0 +1,18 @@
+[package]
+name = "nscripter-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nscripter-core.workspace = true
+nscripter-formats.workspace = true
+nscripter-vm.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[[bin]]
+name = "nscripter-probe"
+path = "src/bin/nscripter_probe.rs"
