@@ -887,7 +887,7 @@ impl<'a> Machine<'a> {
                 });
                 Ok(Outcome::Continue)
             }
-            "lsp" | "lsph" | "lsp2" | "csp" | "vsp" | "amsp" | "msp" | "spbtn" | "spclclk"
+            "lsp" | "lsph" | "lsp2" | "csp" | "vsp" | "amsp" | "msp" | "spclclk"
             | "spreload" | "ld" | "cl" | "cell" | "exbtn" | "sp_rgb_gradation"
             | "getspsize" | "getsppos" | "getspmode" | "spstr" => {
                 self.consume_generic_args(&word)?;
@@ -1127,8 +1127,8 @@ impl<'a> Machine<'a> {
             | "allspresume" | "amsp2" | "arc" | "atoi" | "autoclick" | "automode"
             | "automode_time" | "autosaveoff" | "bar" | "barclear" | "bcursor" | "bdef"
             | "bdown" | "bgcopy" | "bgcpy" | "bgmfadein" | "bgmfadeout" | "bgmonce"
-            | "bgmstop" | "blt" | "br" | "bsp" | "btrans" | "cellcheckexbtn"
-            | "cellcheckspbtn" | "checkkey" | "click" | "clickvoice" | "cmp" | "cselgoto"
+            | "bgmstop" | "blt" | "br" | "bsp" | "btrans"
+            | "checkkey" | "click" | "clickvoice" | "cmp" | "cselgoto"
             | "csp2" | "definereset" | "delay" | "deletescreenshot" | "draw" | "drawbg"
             | "drawbg2" | "drawclear" | "drawfill" | "drawsp" | "drawsp2" | "drawsp3"
             | "drawtext" | "dwaveload" | "exec_dll" | "existspbtn" | "getbgmvol"
@@ -1179,6 +1179,28 @@ impl<'a> Machine<'a> {
                         .collect::<Vec<_>>()
                         .join(","),
                 });
+                Ok(Outcome::Continue)
+            }
+            "cellcheckspbtn" | "cellcheckexbtn" => {
+                // sprite-no,button-no — registers the button number as active
+                let _sp = self.lex.read_int(&mut self.vars, &self.arrays)?;
+                let mut bno = 0;
+                if self.lex.end_status & END_COMMA != 0 {
+                    bno = self.lex.read_int(&mut self.vars, &self.arrays)?;
+                }
+                if bno > 0 && !self.buttons.contains(&bno) {
+                    self.buttons.push(bno);
+                }
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: String::new(),
+                });
+                Ok(Outcome::Continue)
+            }
+            "spbtn" => {
+                // spbtn sprite,cell — sprite-button visual state; the button
+                // registration is cellcheckspbtn's job, consume only
+                self.consume_generic_args(&word)?;
                 Ok(Outcome::Continue)
             }
             "btndef" => {
