@@ -130,17 +130,16 @@ fn transcript(args: &[String]) -> Result<()> {
         i += 1;
     }
     let blob = std::fs::read(path)?;
-    // byte-level decode: we need CP932 bytes, not UTF-8. decode XOR only.
-    let decoded = nscripter_formats::script::decode_bytes(&blob);
-    // plaintext detection: if the raw file looks plain, use raw
-    let head = &blob[..blob.len().min(256)];
-    let looks_plain = !head.contains(&0)
-        && head.contains(&b'\n')
-        && head
-            .iter()
-            .take(16)
-            .all(|&b| b == b'\r' || b == b'\n' || (0x20..0x7f).contains(&b) || b >= 0x80);
-    let script_bytes = if looks_plain { blob } else { decoded };
+    // Container selection is by filename, not content sniffing: `nscript.dat`
+    // (and 0.txt-adjacent `.dat` scripts) are always XOR-0x84; `.txt` module
+    // scripts are always plaintext. Content sniffing is unreliable because
+    // XOR-encoded content legitimately contains 0x0a bytes.
+    let is_plain = path.to_ascii_lowercase().ends_with(".txt");
+    let script_bytes = if is_plain {
+        blob
+    } else {
+        nscripter_formats::script::decode_bytes(&blob)
+    };
     let sb = ScriptBuffer::new(script_bytes);
     let mut machine = Machine::new(&sb);
 
@@ -162,6 +161,7 @@ fn transcript(args: &[String]) -> Result<()> {
             }
             Ok(Suspend::ButtonWait) => {
                 clicks += 1;
+                machine.button_click(1)?;
             }
             Ok(Suspend::Select) => {
                 clicks += 1;

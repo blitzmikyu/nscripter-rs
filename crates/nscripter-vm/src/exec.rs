@@ -99,6 +99,8 @@ pub struct Machine<'a> {
     pub window_effect: Option<EffectDef>,
     /// pending select options (valid when suspended in Select)
     pub pending_select: Vec<SelectOption>,
+    /// destination variable for the in-flight btnwait
+    pub pending_btn_dest: Option<crate::lexer::CurrentVariable>,
     /// textgosub label, if armed
     pub textgosub_label: Option<String>,
     /// numalias resolution happens in vars; defsub user commands live here.
@@ -137,6 +139,7 @@ impl<'a> Machine<'a> {
             effects: HashMap::new(),
             window_effect: None,
             pending_select: Vec::new(),
+            pending_btn_dest: None,
             textgosub_label: None,
             user_funcs: HashMap::new(),
             virtual_ms: 0,
@@ -399,21 +402,34 @@ impl<'a> Machine<'a> {
                     out.extend_from_slice(&s);
                 }
                 b'`' => {
-                    // english-mode literal text: emit through the closing backtick
+                    // english-mode literal text. The leading backtick marks
+                    // the line as english-mode; there is usually no closing
+                    // backtick. `@` and `\` inside remain clickwait/newpage
+                    // controls (patch 0004 documents markers-as-controls) —
+                    // the scan must stop at them so they trigger.
                     p += 1;
-                    while p < len && bytes[p] != b'`' && bytes[p] != b'\n' {
-                        if is_two_byte(bytes[p]) && p + 1 < len {
-                            out.push(bytes[p]);
+                    while p < len && bytes[p] != b'\n' {
+                        let cb = bytes[p];
+                        if cb == b'@' || cb == b'\\' {
+                            break;
+                        }
+                        if cb == b'`' {
+                            // a second backtick toggles OUT of english literal
+                            // mode for the rest of the line; consume it and
+                            // return to normal scanning
+                            p += 1;
+                            break;
+                        }
+                        if is_two_byte(cb) && p + 1 < len {
+                            out.push(cb);
                             out.push(bytes[p + 1]);
                             p += 2;
                         } else {
-                            out.push(bytes[p]);
+                            out.push(cb);
                             p += 1;
                         }
                     }
-                    if bytes.get(p) == Some(&b'`') {
-                        p += 1;
-                    }
+                    continue;
                 }
                 b'@' => {
                     // clickwait: emit accumulated text first, then suspend.
@@ -523,52 +539,51 @@ impl<'a> Machine<'a> {
                 Ok(Outcome::Continue)
             }
             "add" => {
-                let v1 = args_int!();
-                let pushed = self.lex.current_variable.clone();
-                let v2 = args_int!();
-                self.set_var_int(&pushed, v1.wrapping_add(v2), 0);
+                // readVariable destination; int: %x += val; str: append
+                let dest = self.read_var_ref()?;
+                match dest.vtype {
+                    VarType::Int | VarType::Array => {
+                        let cur = self.get_var_int(&dest);
+                        let v = args_int!();
+                        self.set_var_int(&dest, cur.wrapping_add(v), 0);
+                    }
+                    VarType::Str => {
+                        let val = args_str!();
+                        let mut cur = self.vars.get_str(dest.var_no).to_vec();
+                        cur.extend_from_slice(&val);
+                        self.vars.set_str(dest.var_no, &cur);
+                    }
+                    _ => return Err(NscripterError::engine("add: no variable")),
+                }
                 Ok(Outcome::Continue)
             }
-            "sub" => {
-                let v1 = args_int!();
-                let pushed = self.lex.current_variable.clone();
-                let v2 = args_int!();
-                self.set_var_int(&pushed, v1.wrapping_sub(v2), 0);
-                Ok(Outcome::Continue)
-            }
-            "mul" => {
-                let v1 = args_int!();
-                let pushed = self.lex.current_variable.clone();
-                let v2 = args_int!();
-                self.set_var_int(&pushed, v1.wrapping_mul(v2), 0);
-                Ok(Outcome::Continue)
-            }
-            "div" => {
-                let v1 = args_int!();
-                let pushed = self.lex.current_variable.clone();
-                let v2 = args_int!();
-                let r = if v2 == 0 { 0 } else { v1.wrapping_div(v2) };
-                self.set_var_int(&pushed, r, 0);
-                Ok(Outcome::Continue)
-            }
-            "mod" => {
-                let v1 = args_int!();
-                let pushed = self.lex.current_variable.clone();
-                let v2 = args_int!();
-                let r = if v2 == 0 { 0 } else { v1.wrapping_rem(v2) };
-                self.set_var_int(&pushed, r, 0);
+            "sub" | "mul" | "div" | "mod" => {
+                let dest = self.read_var_ref()?;
+                let cur = self.get_var_int(&dest);
+                let v = args_int!();
+                let r = match word.as_str() {
+                    "sub" => cur.wrapping_sub(v),
+                    "mul" => cur.wrapping_mul(v),
+                    "div" => {
+                        if v == 0 { 0 } else { cur.wrapping_div(v) }
+                    }
+                    _ => {
+                        if v == 0 { 0 } else { cur.wrapping_rem(v) }
+                    }
+                };
+                self.set_var_int(&dest, r, 0);
                 Ok(Outcome::Continue)
             }
             "inc" => {
-                let v = self.lex.read_int(&mut self.vars, &self.arrays)?;
-                let cv = self.lex.current_variable.clone();
-                self.set_var_int(&cv, v.wrapping_add(1), 0);
+                let dest = self.read_var_ref()?;
+                let cur = self.get_var_int(&dest);
+                self.set_var_int(&dest, cur.wrapping_add(1), 0);
                 Ok(Outcome::Continue)
             }
             "dec" => {
-                let v = self.lex.read_int(&mut self.vars, &self.arrays)?;
-                let cv = self.lex.current_variable.clone();
-                self.set_var_int(&cv, v.wrapping_sub(1), 0);
+                let dest = self.read_var_ref()?;
+                let cur = self.get_var_int(&dest);
+                self.set_var_int(&dest, cur.wrapping_sub(1), 0);
                 Ok(Outcome::Continue)
             }
             "len" => {
@@ -830,7 +845,7 @@ impl<'a> Machine<'a> {
             | "mp3stop" | "mp3fadein" | "mp3fadeout" | "music" | "stop" | "play"
             | "playstop" | "loopbgm" | "loopbgmstop" | "sevol" | "musicvol"
             | "voicevol" | "defvoicevol" | "defsevol" | "defmp3vol" | "getvoicevol"
-            | "getsevol" | "getmp3vol" | "midi" | "midistop" | "cdfadeout"
+            | "mp3vol" | "getsevol" | "getmp3vol" | "midi" | "midistop" | "cdfadeout"
             | "chvol" | "checkpage" => {
                 self.consume_sound_args(&word)?;
                 Ok(Outcome::Continue)
@@ -977,7 +992,8 @@ impl<'a> Machine<'a> {
             | "getsavestr" | "fileexist" | "rnd" | "rnd2" | "time" | "date"
             | "quake" | "quakex" | "quakey" | "monocro" | "nega" | "ofscopy"
             | "tablegoto" | "texec" | "skip" | "getparam" | "getparam2" | "logsp"
-            | "btndef" | "btnwait" | "btnwait2" | "btn" | "repaint" | "humanorder"
+            | "btndef" | "btntime" | "btntime2" | "btime" | "btndown" | "bclear"
+            | "repaint" | "humanorder"
             | "movie" | "mpegplay" | "avi" | "getversion" | "gettag" | "gettaglog"
             | "gettext" | "flushout" | "prnum" | "prnumclear" | "puttext" | "trap"
             | "yesnobox" | "movemousecursor" | "game" | "menu_window" | "menu_full"
@@ -986,11 +1002,62 @@ impl<'a> Machine<'a> {
             | "sin" | "cos" | "tan" | "luacall" | "luasub" | "strsp" | "strsph"
             | "cselbtn" | "nextcsel" | "getcselnum" | "getcselstr" | "getlog"
             | "getret" | "getreg" | "vsp2" | "btnvoice" | "centerh" | "centerv"
-            | "playwave" | "bgmvol" | "voiceclick" | "textbtn" | "getscreenshot" => {
+            | "playwave" | "bgmvol" | "voiceclick" | "textbtn" | "getscreenshot"
+            // ---------- full-LUT coverage: remaining recognized commands ----------
+            | "abssetcursor" | "addkinsoku" | "allsp2hide" | "allsp2resume" | "allsphide"
+            | "allspresume" | "amsp2" | "arc" | "atoi" | "autoclick" | "automode"
+            | "automode_time" | "autosaveoff" | "bar" | "barclear" | "bcursor" | "bdef"
+            | "bdown" | "bgcopy" | "bgcpy" | "bgmfadein" | "bgmfadeout" | "bgmonce"
+            | "bgmstop" | "blt" | "br" | "bsp" | "btrans" | "cellcheckexbtn"
+            | "cellcheckspbtn" | "checkkey" | "click" | "clickvoice" | "cmp" | "cselgoto"
+            | "csp2" | "definereset" | "delay" | "deletescreenshot" | "draw" | "drawbg"
+            | "drawbg2" | "drawclear" | "drawfill" | "drawsp" | "drawsp2" | "drawsp3"
+            | "drawtext" | "dwaveload" | "exec_dll" | "existspbtn" | "getbgmvol"
+            | "getbtntimer" | "getlogtext" | "lsp2add" | "lsp2sub" | "lsph2" | "lsph2add"
+            | "lsph2sub" | "lr_trap" | "lrclick" | "linepage2" | "logsp2" | "mp3save"
+            | "msp2" | "ofscpy" | "okcancelbox" | "playonce" | "selectbtnwait"
+            | "exbtn_d" | "savescreenshot2" | "splitstring" | "tal" | "transbtn" => {
                 self.consume_generic_args(&word)?;
-                if word == "btnwait" || word == "btnwait2" {
-                    return Ok(Outcome::Suspend(Suspend::ButtonWait));
+                Ok(Outcome::Continue)
+            }
+
+            // btnwait family: reads a variable reference; the clicked button
+            // number is written back into it when input resolves. Suspend for
+            // button input.
+            "btnwait" | "btnwait2" | "textbtnwait" | "bexec" => {
+                // the argument is read via readInt (capturing the variable)
+                let dest = self.read_var_ref()?;
+                self.pending_btn_dest = if dest.vtype == VarType::None {
+                    // bare integer form — still valid, result discarded
+                    let _ = self.lex.read_int(&mut self.vars, &self.arrays)?;
+                    None
+                } else {
+                    Some(dest)
+                };
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: String::new(),
+                });
+                Ok(Outcome::Suspend(Suspend::ButtonWait))
+            }
+            "btn" => {
+                // btn no,x,y,w,h,px,py — click region registration. Parse and
+                // record; hit-testing is presentation-layer.
+                let no = self.lex.read_int(&mut self.vars, &self.arrays)?;
+                let mut vals = vec![no];
+                for _ in 0..6 {
+                    if self.lex.end_status & END_COMMA != 0 {
+                        vals.push(self.lex.read_int(&mut self.vars, &self.arrays)?);
+                    }
                 }
+                self.transcript.push(TranscriptEvent::Command {
+                    name: "btn".to_string(),
+                    args: vals
+                        .iter()
+                        .map(|v| v.to_string())
+                        .collect::<Vec<_>>()
+                        .join(","),
+                });
                 Ok(Outcome::Continue)
             }
 
@@ -1108,6 +1175,14 @@ impl<'a> Machine<'a> {
             p += 1;
         }
         p
+    }
+
+    fn get_var_int(&mut self, cv: &crate::lexer::CurrentVariable) -> i32 {
+        match cv.vtype {
+            VarType::Int => self.vars.get_int(cv.var_no),
+            VarType::Array => self.arrays.get(cv.var_no, &cv.array_indices, 0).unwrap_or(0),
+            _ => 0,
+        }
     }
 
     fn set_var_int(&mut self, cv: &crate::lexer::CurrentVariable, val: i32, offset: i32) {
@@ -1357,6 +1432,15 @@ impl<'a> Machine<'a> {
         Ok(Outcome::Suspend(Suspend::Select))
     }
 
+    /// Resolve a pending btnwait with the clicked button number.
+    pub fn button_click(&mut self, button: i32) -> Result<()> {
+        if let Some(dest) = self.pending_btn_dest.clone() {
+            self.set_var_int(&dest, button, 0);
+        }
+        self.pending_btn_dest = None;
+        Ok(())
+    }
+
     /// Resolve a pending select with the user's 1-based choice.
     pub fn select_choose(&mut self, index: usize) -> Result<()> {
         if self.pending_select.is_empty() || index == 0 || index > self.pending_select.len() {
@@ -1384,9 +1468,19 @@ impl<'a> Machine<'a> {
     /// parse. Commands whose observable behavior matters get dedicated
     /// implementations; this consumer is correct argument-skip semantics so
     /// the cursor lands at the right next token.
+    ///
+    /// Bareword handling: a token starting with an ascii letter can be a
+    /// numalias (int context), a stralias (string context), or a bareword
+    /// keyword. The reference engine knows per-command which it is; the
+    /// generic consumer doesn't. Strategy: try int parse first — if the
+    /// token resolves as a numalias or number, it's an int. Otherwise, if it
+    /// resolves as a stralias, it's a string. Otherwise consume the bareword
+    /// leniently as an opaque keyword token (correct cursor advancement is
+    /// what matters; the warn-tolerance covers the semantic gap).
     fn consume_generic_args(&mut self, word: &str) -> Result<()> {
         let mut args_render = String::new();
         let mut first = true;
+        let mut arg_count = 0;
         loop {
             let pos = self.skip_spaces_from(self.lex.next);
             self.lex.next = pos;
@@ -1394,56 +1488,77 @@ impl<'a> Machine<'a> {
             if b == 0 || b == b'\n' || b == b':' || b == b';' {
                 break;
             }
-            if b == b'"' || b == b'`' || b == b'$' || b == b'#' {
-                match self.lex.read_str(&mut self.vars, &self.arrays) {
-                    Ok(s) => {
-                        if !first {
-                            args_render.push(',');
-                        }
-                        args_render.push_str(&escape_ascii(&s));
-                        first = false;
+            // cap: no command in the corpus has more than ~20 arguments;
+            // beyond that we're misaligned and should bail to end-of-line
+            if arg_count >= 24 {
+                self.consume_generic_args_lenient();
+                break;
+            }
+            let mut consumed = false;
+            if b == b'"' || b == b'`' || b == b'$' || b == b'#' || b == b'*' {
+                if let Ok(s) = self.lex.read_str(&mut self.vars, &self.arrays) {
+                    if !first {
+                        args_render.push(',');
                     }
-                    Err(_) => break,
+                    args_render.push_str(&escape_ascii(&s));
+                    first = false;
+                    consumed = true;
+                    arg_count += 1;
                 }
-            } else if b == b'*' {
-                // label argument (readStr-shaped)
-                match self.lex.read_str(&mut self.vars, &self.arrays) {
-                    Ok(s) => {
-                        if !first {
-                            args_render.push(',');
-                        }
-                        args_render.push_str(&escape_ascii(&s));
-                        first = false;
+            } else if b.is_ascii_digit() || b == b'%' || b == b'?' || b == b'-' || b == b'(' {
+                if let Ok(v) = self.lex.read_int(&mut self.vars, &self.arrays) {
+                    if !first {
+                        args_render.push(',');
                     }
-                    Err(_) => break,
+                    args_render.push_str(&v.to_string());
+                    first = false;
+                    consumed = true;
+                    arg_count += 1;
                 }
-            } else if b.is_ascii_digit()
-                || b == b'%'
-                || b == b'?'
-                || b == b'-'
-                || b == b'('
-                || b.is_ascii_alphabetic()
-                || b == b'_'
-            {
-                match self.lex.read_int(&mut self.vars, &self.arrays) {
-                    Ok(v) => {
-                        if self.lex.current_variable.vtype == VarType::None
-                            && !b.is_ascii_digit()
-                            && b != b'-'
-                        {
-                            // failed parse — stralias-shaped string argument
-                            // already consumed; stop here
-                            break;
-                        }
+            } else if b.is_ascii_alphabetic() || b == b'_' {
+                // bareword: numalias? stralias? keyword?
+                // scan the token text first
+                let mut q = pos;
+                let mut tok = String::new();
+                while q < self.script.len()
+                    && (self.script.bytes[q].is_ascii_alphanumeric() || self.script.bytes[q] == b'_')
+                {
+                    tok.push((self.script.bytes[q] as char).to_ascii_lowercase());
+                    q += 1;
+                }
+                if self.vars.resolve_num_alias(&tok).is_some() {
+                    if let Ok(v) = self.lex.read_int(&mut self.vars, &self.arrays) {
                         if !first {
                             args_render.push(',');
                         }
                         args_render.push_str(&v.to_string());
                         first = false;
+                        consumed = true;
+                        arg_count += 1;
                     }
-                    Err(_) => break,
+                } else if let Some(s) = self.vars.resolve_str_alias(&tok).map(|v| v.to_vec()) {
+                    let _ = self.lex.read_str(&mut self.vars, &self.arrays);
+                    if !first {
+                        args_render.push(',');
+                    }
+                    args_render.push_str(&escape_ascii(&s));
+                    first = false;
+                    consumed = true;
+                    arg_count += 1;
+                } else {
+                    // opaque keyword: consume the token, honor comma continuation
+                    self.lex.next = q;
+                    self.lex.next = self.lex.check_comma(q);
+                    if !first {
+                        args_render.push(',');
+                    }
+                    args_render.push_str(&tok);
+                    first = false;
+                    consumed = true;
+                    arg_count += 1;
                 }
-            } else {
+            }
+            if !consumed {
                 break;
             }
             if self.lex.end_status & END_COMMA == 0 {
