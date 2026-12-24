@@ -101,6 +101,8 @@ pub struct Machine<'a> {
     pub pending_select: Vec<SelectOption>,
     /// destination variable for the in-flight btnwait
     pub pending_btn_dest: Option<crate::lexer::CurrentVariable>,
+    /// deferred clickwait/newpage while a textgosub hook executes
+    pub pending_text_wait: Option<Suspend>,
     /// textgosub label, if armed
     pub textgosub_label: Option<String>,
     /// numalias resolution happens in vars; defsub user commands live here.
@@ -140,6 +142,7 @@ impl<'a> Machine<'a> {
             window_effect: None,
             pending_select: Vec::new(),
             pending_btn_dest: None,
+            pending_text_wait: None,
             textgosub_label: None,
             user_funcs: HashMap::new(),
             virtual_ms: 0,
@@ -443,14 +446,14 @@ impl<'a> Machine<'a> {
                     break 'outer;
                 }
                 b'!' => {
-                    // inline commands: !s/!sd/!w<ms>/!d<ms> — consume and
-                    // record as command events.
-                    let (tok, np) = scan_inline_command(bytes, p);
-                    if let Some(t) = tok {
-                        self.transcript.push(TranscriptEvent::Command {
-                            name: "inline".to_string(),
-                            args: t,
-                        });
+                    // inline commands (!s/!sd/!w<ms>/!d<ms>) are part of the
+                    // raw text token in the reference engine's string buffer —
+                    // the oracle logs them inside text rows, so parity demands
+                    // they remain in the emitted text bytes here. Their timing
+                    // semantics belong to the runtime's typewriter layer.
+                    let (_tok, np) = scan_inline_command(bytes, p);
+                    if np > p + 1 {
+                        out.extend_from_slice(&bytes[p..np]);
                         p = np;
                     } else {
                         out.push(ch);
@@ -474,6 +477,25 @@ impl<'a> Machine<'a> {
         self.lex.next = p;
 
         if let Some(w) = wait {
+            // textgosub: when armed, clickwait/newpage first gosubs into the
+            // textgosub label (the lookback/backlog logging hook) before the
+            // wait resolves. The gosub frame returns to the wait position.
+            if let Some(tg) = self.textgosub_label.clone() {
+                if let Ok(tpos) = self.script.find_label(&tg) {
+                    self.nest.push(NestFrame {
+                        mode: NestMode::Label,
+                        return_pos: self.lex.next,
+                        var_no: 0,
+                        to: 0,
+                        step: 0,
+                        body_pos: 0,
+                    });
+                    self.lex.next = tpos;
+                    // remember the pending wait so it fires when the gosub returns
+                    self.pending_text_wait = Some(w.clone());
+                    return Ok(Outcome::Continue);
+                }
+            }
             match w {
                 Suspend::Clickwait => {
                     self.transcript.push(TranscriptEvent::Clickwait);
@@ -512,6 +534,24 @@ impl<'a> Machine<'a> {
             p += 1;
         }
         self.lex.next = p;
+
+        // Transcript shape parity with the oracle: every LUT-dispatched
+        // command emits a `cmd` row. Most commands emit through their handler
+        // (consume_generic_args or a dedicated implementation); the VM-core
+        // commands below are silent in their handlers, so emit bare rows for
+        // them here at dispatch time.
+        const SILENT_CORE: &[&str] = &[
+            "mov", "movl", "mov3", "mov4", "mov5", "mov6", "mov7", "mov8", "mov9",
+            "mov10", "add", "sub", "mul", "div", "mod", "inc", "dec", "len", "mid",
+            "itoa", "itoa2", "split", "goto", "gosub", "return", "if", "notif",
+            "jumpf", "jumpb", "for", "next", "break", "end", "quit", "reset",
+        ];
+        if SILENT_CORE.contains(&word.as_str()) {
+            self.transcript.push(TranscriptEvent::Command {
+                name: word.clone(),
+                args: String::new(),
+            });
+        }
 
         macro_rules! args_int {
             () => {
@@ -723,6 +763,21 @@ impl<'a> Machine<'a> {
                 if let Some(ret) = popped {
                     let _ = save_next;
                     self.lex.next = ret;
+                    // if this frame was a textgosub invocation, the deferred
+                    // clickwait/newpage fires now that the hook completed
+                    if let Some(w) = self.pending_text_wait.take() {
+                        match w {
+                            Suspend::Clickwait => {
+                                self.transcript.push(TranscriptEvent::Clickwait);
+                                return Ok(Outcome::Suspend(Suspend::Clickwait));
+                            }
+                            Suspend::Newpage => {
+                                self.transcript.push(TranscriptEvent::Newpage);
+                                return Ok(Outcome::Suspend(Suspend::Newpage));
+                            }
+                            _ => {}
+                        }
+                    }
                     return Ok(Outcome::Continue);
                 }
                 // return with empty stack ends execution
@@ -845,7 +900,7 @@ impl<'a> Machine<'a> {
             | "mp3stop" | "mp3fadein" | "mp3fadeout" | "music" | "stop" | "play"
             | "playstop" | "loopbgm" | "loopbgmstop" | "sevol" | "musicvol"
             | "voicevol" | "defvoicevol" | "defsevol" | "defmp3vol" | "getvoicevol"
-            | "mp3vol" | "getsevol" | "getmp3vol" | "midi" | "midistop" | "cdfadeout"
+            | "mp3vol" | "getsevol" | "getmp3vol" | "midi" | "midistop"
             | "chvol" | "checkpage" => {
                 self.consume_sound_args(&word)?;
                 Ok(Outcome::Continue)
@@ -886,6 +941,10 @@ impl<'a> Machine<'a> {
                 let no = args_int!();
                 let name = String::from_utf8_lossy(&name_bytes).to_ascii_lowercase();
                 self.vars.num_alias.insert(name, no);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: "numalias".to_string(),
+                    args: String::new(),
+                });
                 Ok(Outcome::Continue)
             }
             "stralias" => {
@@ -893,6 +952,10 @@ impl<'a> Machine<'a> {
                 let val = args_str!();
                 let name = String::from_utf8_lossy(&name_bytes).to_ascii_lowercase();
                 self.vars.str_alias.insert(name, val);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: "stralias".to_string(),
+                    args: String::new(),
+                });
                 Ok(Outcome::Continue)
             }
             "intlimit" => {
@@ -908,6 +971,10 @@ impl<'a> Machine<'a> {
                 let min = args_int!();
                 let max = args_int!();
                 self.vars.int_limits.insert(vno, (min, max));
+                self.transcript.push(TranscriptEvent::Command {
+                    name: "intlimit".to_string(),
+                    args: String::new(),
+                });
                 Ok(Outcome::Continue)
             }
             "dim" => {
@@ -916,6 +983,10 @@ impl<'a> Machine<'a> {
                     self.lex.parse_array(pos, &mut self.vars, &self.arrays)?;
                 self.lex.next = np;
                 self.arrays.declare(no, indices);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: "dim".to_string(),
+                    args: String::new(),
+                });
                 Ok(Outcome::Continue)
             }
             "effect" | "windoweffect2" => {
@@ -935,6 +1006,10 @@ impl<'a> Machine<'a> {
                         mask_file: mask,
                     },
                 );
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: format!("{no},{etype},{duration}"),
+                });
                 Ok(Outcome::Continue)
             }
             "nsa" | "ns2" | "ns3" | "sar" | "nsadir" => {
@@ -953,11 +1028,19 @@ impl<'a> Machine<'a> {
                     let label = args_str!();
                     self.textgosub_label =
                         Some(String::from_utf8_lossy(&label).trim_start_matches('*').to_string());
+                    self.transcript.push(TranscriptEvent::Command {
+                        name: "textgosub".to_string(),
+                        args: String::new(),
+                    });
                 } else if word == "defsub" {
                     if let Ok(name) = self.lex.read_label() {
                         self.user_funcs
                             .insert(String::from_utf8_lossy(&name).to_string(), ());
                     }
+                    self.transcript.push(TranscriptEvent::Command {
+                        name: "defsub".to_string(),
+                        args: String::new(),
+                    });
                 } else {
                     self.consume_generic_args(&word)?;
                 }
@@ -975,13 +1058,22 @@ impl<'a> Machine<'a> {
                 Ok(Outcome::Continue)
             }
 
-            // ---------- tolerance tail: warn-and-ignore ----------
-            "killmenu" | "spi" | "soundpressplgin" | "mesbox" | "insertmenu" | "resetmenu"
-            | "cd" | "cdfadein" => {
+            // spi is a real LUT command in the reference (sound plugin
+            // registration, warn-and-ignore at runtime) — emit a cmd row
+            // like any other command.
+            "spi" | "soundpressplgin" => {
+                self.consume_generic_args(&word)?;
+                Ok(Outcome::Continue)
+            }
+
+            // ---------- tolerance tail: parse-and-skip, NO transcript row ----------
+            // The reference engine's parseLine prints an error for these and
+            // skips the token entirely — no command ever executes, so the
+            // oracle transcript carries no row. Matching that shape: they are
+            // tracked in unknown_commands for QA but produce no transcript row.
+            "killmenu" | "mesbox" | "insertmenu" | "resetmenu"
+            | "cd" | "cdfadein" | "cdfadeout" => {
                 self.consume_generic_args_lenient();
-                self.transcript.push(TranscriptEvent::WarnUnknown {
-                    token: word.clone(),
-                });
                 self.unknown_commands.push(word);
                 Ok(Outcome::Continue)
             }

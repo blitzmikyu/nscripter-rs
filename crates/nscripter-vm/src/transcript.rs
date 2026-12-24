@@ -60,35 +60,23 @@ impl TranscriptEvent {
 }
 
 fn escape_bytes(bytes: &[u8]) -> String {
-    // lossy decode CP932 for transcript readability; the hash comparison uses
-    // the exact bytes anyway via the hex digest column when needed.
-    let mut out = String::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\n' {
-            out.push_str("\\n");
-            i += 1;
-        } else if b == b'\t' {
-            out.push_str("\\t");
-            i += 1;
-        } else {
-            // decode cp932 pair if two-byte
-            if crate::lexer::is_two_byte(b) && i + 1 < bytes.len() {
-                let pair = &bytes[i..i + 2];
-                let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(pair);
-                out.push_str(&cow);
-                i += 2;
-            } else if b.is_ascii() {
-                out.push(b as char);
-                i += 1;
-            } else {
-                out.push_str(&format!("\\x{:02x}", b));
-                i += 1;
-            }
+    // Decode the CP932 byte string to Unicode for the transcript row — the
+    // comparator applies the same decode to the oracle's raw-byte rows, so
+    // both sides compare in Unicode space. Row-structure bytes are escaped
+    // first (text never legitimately contains newline/tab).
+    let mut prelim = Vec::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            // these cannot appear in cp932 trailing bytes (trail range starts
+            // at 0x40 but excludes 0x09/0x0a control range), so escaping them
+            // before decode is safe.
+            0x0a => prelim.extend_from_slice(b"\\n"),
+            0x09 => prelim.extend_from_slice(b"\\t"),
+            _ => prelim.push(b),
         }
     }
-    out
+    let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(&prelim);
+    cow.into_owned()
 }
 
 /// The transcript sink — collects rows plus a running SHA-256 for the
