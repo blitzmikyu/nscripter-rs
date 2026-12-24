@@ -119,6 +119,25 @@ the plan intended.
 | Oracle harness | **done, working, evidence-producing** | input policy is single-policy (click-through-lowest-button); scripted input sequences for branch coverage remain |
 | Narcissu boot validation gate | **GREEN — 10,294/10,294 rows zero-diff** | within the capture's click budget; full-game completion not yet measured |
 
+## Tsuki evidence (hard gate, first capture)
+
+The oracle capture of Tsuki (500 clicks, **58,770 rows**) vs the engine:
+**identical through the first 5,231 rows** — the complete define block
+(hundreds of numalias/effect registrations, the August system-menu
+tolerance surface), boot, and deep into the *refresh framework execution.
+First divergence classes enumerated for the next session:
+
+1. `%%0` double-percent variable indirection (variable-indexed-by-variable)
+   is unimplemented — `mov %1,%%0` desyncs the lexer (tsuki line 593 area,
+   the `*text_exec` voice-resume path).
+2. `if %0=  0` — whitespace between comparison operator and operand.
+3. A `btnnowindowerase`-class lesson: the oracle's runtime recognition set
+   is exactly the 346-entry LUT; commands documented in scripts but absent
+   from the LUT (`btnnowindowerase`, `midi`, `musicvol`, `centerh`…) are
+   parse-and-skip no-row tolerance, NOT recognized commands. Engine
+   recognition set verified symmetric: all 346 LUT commands dispatch; the
+   16 extra non-LUT tokens moved to the tolerance tail.
+
 ## Known gaps / next-session priorities
 
 1. **NBZ variant**: narcissu type-1 payloads are not stock bzip2. First

@@ -914,7 +914,7 @@ impl<'a> Machine<'a> {
             | "indent" | "tateyoko" | "rubyon" | "rubyoff" | "roff" | "clickstr"
             | "windowback" | "windowchip" | "shadedistance" | "underline" | "zenkakko"
             | "kinsoku" | "setkinsoku" | "linepage" | "pagetag" | "humanz"
-            | "selectcolor" | "menuselectcolor" | "lookbackcolor" | "btnnowindowerase" => {
+            | "selectcolor" | "menuselectcolor" | "lookbackcolor" => {
                 self.consume_generic_args(&word)?;
                 Ok(Outcome::Continue)
             }
@@ -989,7 +989,7 @@ impl<'a> Machine<'a> {
                 });
                 Ok(Outcome::Continue)
             }
-            "effect" | "windoweffect2" => {
+            "effect" => {
                 let no = args_int!();
                 let etype = args_int!();
                 let duration = args_int!();
@@ -1098,8 +1098,10 @@ impl<'a> Machine<'a> {
             // skips the token entirely — no command ever executes, so the
             // oracle transcript carries no row. Matching that shape: they are
             // tracked in unknown_commands for QA but produce no transcript row.
-            "killmenu" | "mesbox" | "insertmenu" | "resetmenu"
-            | "cd" | "cdfadein" | "cdfadeout" => {
+            "killmenu" | "mesbox" | "insertmenu" | "resetmenu" | "btnnowindowerase"
+            | "cd" | "cdfadein" | "cdfadeout" | "deletemenu" | "midi" | "midistop"
+            | "music" | "musicvol" | "playwave" | "centerh" | "centerv" | "btnvoice"
+            | "textbtn" | "voiceclick" | "windoweffect2" | "getcursor2" => {
                 self.consume_generic_args_lenient();
                 self.unknown_commands.push(word);
                 Ok(Outcome::Continue)
