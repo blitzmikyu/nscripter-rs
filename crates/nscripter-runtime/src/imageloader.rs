@@ -29,6 +29,49 @@ use std::path::{Path, PathBuf};
 
 use crate::scene::SpriteSurface;
 
+/// Score a parsed archive header for plausibility — used to disambiguate
+/// the 0/1/2 pad since lenient parsing succeeds with wrong alignment.
+/// Correct parses have entry names that are clean filenames.
+fn archive_plausibility(arc: &NsaArchive) -> i32 {
+    let mut score = 0i32;
+    for e in arc.entries.iter().take(50) {
+        let name = &e.name;
+        if name.is_empty() {
+            score -= 5;
+            continue;
+        }
+        // printable ASCII / path chars
+        if name
+            .bytes()
+            .all(|b| (0x20..0x7f).contains(&b) || b >= 0x80)
+        {
+            score += 2;
+        } else {
+            score -= 10;
+        }
+        // has a plausible extension
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".png")
+            || lower.ends_with(".bmp")
+            || lower.ends_with(".wav")
+            || lower.ends_with(".ogg")
+            || lower.ends_with(".mp3")
+            || lower.ends_with(".txt")
+        {
+            score += 3;
+        }
+        // offsets in range
+        if e.offset < arc.file_size {
+            score += 1;
+        } else {
+            score -= 10;
+        }
+    }
+    score
+}
+
 /// The resource resolver: loose files + archive chain.
 pub struct Resources {
     pub game_dir: PathBuf,
@@ -78,13 +121,21 @@ impl Resources {
         let mut head = vec![0u8; 8 << 20];
         let n = reader.read(&mut head).ok()?;
         head.truncate(n);
-        // heuristic: try pads 0,1,2 — exactly one parses sanely
+        // Pad disambiguation: all three pads can parse leniently with wrong
+        // results (misaligned entry tables still yield countable entries).
+        // The correct pad produces a first entry name that is a plausible
+        // filename — printable ASCII/cp932 with a known-extension shape and
+        // no embedded control bytes. Score each candidate and take the best.
+        let mut best: Option<(i32, NsaArchive)> = None;
         for pad in [0u64, 1, 2] {
             if let Ok(arc) = NsaArchive::parse(&head, pad, file_size) {
-                return Some(arc);
+                let score = archive_plausibility(&arc);
+                if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                    best = Some((score, arc));
+                }
             }
         }
-        None
+        best.map(|(_, arc)| arc)
     }
 
     /// Read the raw bytes of a resource (still compressed if archived that
