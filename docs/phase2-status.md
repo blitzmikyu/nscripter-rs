@@ -12,7 +12,7 @@ pipeline, the session boundary. ~5 agent-hours elapsed at time of writing.
 |---|---|---|
 | Divergence tail closed | **DONE** | Tsuki zero-diff through **all 58,770 rows** of the complete 500-click oracle capture (phase-1 depth was 5,231). Narcissu regression-free at 10,294/10,294. |
 | NBZ investigation | **RESOLVED — census misread** | narcissu's 89 type-1 payloads are **SPB**, not any bzip2 variant. 89/89 decode cleanly through the existing implementation. |
-| Visual pipeline | **IMPLEMENTED, boot-validated, imperfect** | narcissu boots visually: title screen pixel-plausible (bg + alpha sprites + menu), in-game text renders through the real font pipeline. Layout exactness unfinished. |
+| Visual pipeline | **IMPLEMENTED, boot-validated** | narcissu boots visually: title screen pixel-plausible (bg + alpha sprites + menu), in-game narrative pages render correctly through the real font pipeline. Baseline/EN-mode exactness unfinished. |
 | Session boundary | **IMPLEMENTED** | `NsSession` frame-pump + audio FIFO + input events, leaflegacy-present contract shape. FFI crate with C ABI mirroring `ll_*` surface. |
 | Binary Pot corpus exercise | **IN PROGRESS** — depth 135 → 1,235 rows zero-diff | select/csel not yet exercised in capture; input-resolution semantics in textbtnwait family are the open class. |
 
@@ -110,19 +110,22 @@ narcissu boots through 4000 virtual frames with deterministic input:
   crashing; cadence exactness unvalidated).
 
 **Honest gaps — the text pipeline needs another iteration**:
-1. Line-accumulation/page model: the capture shows text overlapping —
-   the page-full semantics and the interaction of `@`-accumulation across
-   click-waits needs exact modeling against the reference (the VM segments
-   emission at `@`/`\` correctly, but the window's row-advance and
-   page-cap behavior diverges from what the reference does).
-2. English-mode proportional rendering (patches 0004-0009 spec) —
+1. ~~Line-accumulation/page model~~ — **FIXED late-session**: the textgosub
+   hook path bypassed the sink's page-turn notification; narcissu (which
+   arms textgosub) never turned pages. Fixed by notifying at scan time on
+   both paths — the visual boot now renders correct sparse narrative pages
+   matching the game's real presentation.
+2. Text baseline/positioning exactness — glyph vertical placement in the
+   capture sits slightly high in the window (the descender/baseline model
+   of patch 0008 is specified but not yet implemented exactly).
+3. English-mode proportional rendering (patches 0004-0009 spec) —
    deliberately deferred: the census showed no corpus game uses it
    natively, but the translation-pack lane is the real consumer. This is
    the single biggest remaining visual-pipeline cost item.
-3. Typewriter cadence — glyphs currently appear on simplified timing;
+4. Typewriter cadence — glyphs currently appear on simplified timing;
    oracle-frame parity needs the per-glyph clock validated against
    capture cadence.
-4. The green-keyed sprite artifact: narcissu cursor/system BMPs carry a
+5. The green-keyed sprite artifact: narcissu cursor/system BMPs carry a
    transparency color key my loader doesn't apply (visible top-left in
    captures). Small, well-understood, unfixed.
 
@@ -156,10 +159,14 @@ the `ll_*` contract shape with NScripter adaptations.
 Oracle capture exists (4,740 rows, 400 clicks). Depth progression across
 the session's iterations: 135 → 1,110 → 1,157 → 1,235 rows zero-diff.
 Each step was a real semantics fix (game, cmp, tolerance-row shape, amsp
-alpha). The open class at the boundary: **textbtnwait input resolution
-semantics** — the negative button codes (`%0 = -1` paths in
-`*textbtnloop`). The oracle's injection produces -1 in states mine
-resolves to 0. This is small, well-localized, and next-session work.
+alpha). The open class at the boundary: **textbtnwait input write-back
+semantics** — in `*textbtnloop` the oracle's `%0` reads -1 (the
+right-click/menu code path of the reference event model) where the
+deterministic input policy writes 0/positive. The fix requires the
+oracle's write-back values captured in instrumentation (the current
+injection records the activation but not the final written value) — a
+small harness extension plus matching the reference's right-click/
+menu-invocation semantics. Well-localized next-session work.
 
 select/csel itself remains unexercised in captures — the input policy
 hasn't navigated deep enough into Binary Pot's menus yet.
