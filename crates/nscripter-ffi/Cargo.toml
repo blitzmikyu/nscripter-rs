@@ -6,7 +6,10 @@ license.workspace = true
 
 [dependencies]
 nscripter-core.workspace = true
+nscripter-formats.workspace = true
+nscripter-vm.workspace = true
 nscripter-runtime.workspace = true
+encoding_rs.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]

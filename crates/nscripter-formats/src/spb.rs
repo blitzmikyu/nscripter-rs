@@ -149,27 +149,38 @@ fn decompress_image(mut bits: BitReader<'_>, width: usize, height: usize) -> Res
         }
 
         // Interleave into BMP rows — serpentine ordering, bottom-up.
+        // The reference pointer arithmetic is a RUNNING pointer carried
+        // across rows: even rows write left-to-right (p += 3) then adjust
+        // back by stride+3 (net effect: up one row, and the width*3 the row
+        // advanced is absorbed in the adjustment); odd rows write
+        // right-to-left (p -= 3) then adjust by stride-3. Verified
+        // geometrically 2026-12-25: positions exactly cover the pixel array
+        // with no overlap/gap. Signed arithmetic because narrow images
+        // transiently walk negative mid-row before correction.
         let stride = width * 3 + width_pad;
-        let mut row_pos = stride * (height - 1) + channel;
+        let mut pbuf: isize = (stride * (height - 1) + channel) as isize;
         let mut src = 0usize;
         for row in 0..height {
             if row & 1 != 0 {
-                // odd row: written right-to-left
-                let mut p = row_pos;
+                // odd row: right-to-left
                 for _ in 0..width {
-                    body[p] = decomp[src];
+                    if pbuf >= 0 && (pbuf as usize) < body.len() {
+                        body[pbuf as usize] = decomp[src];
+                    }
                     src += 1;
-                    p = p.wrapping_sub(3);
+                    pbuf -= 3;
                 }
-                row_pos = row_pos.wrapping_sub(stride - 3);
+                pbuf -= (stride as isize) - 3;
             } else {
-                let mut p = row_pos;
+                // even row: left-to-right
                 for _ in 0..width {
-                    body[p] = decomp[src];
+                    if pbuf >= 0 && (pbuf as usize) < body.len() {
+                        body[pbuf as usize] = decomp[src];
+                    }
                     src += 1;
-                    p += 3;
+                    pbuf += 3;
                 }
-                row_pos = row_pos.wrapping_sub(stride + 3);
+                pbuf -= (stride as isize) + 3;
             }
         }
     }

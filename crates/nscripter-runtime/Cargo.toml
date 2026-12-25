@@ -8,3 +8,7 @@ license.workspace = true
 nscripter-core.workspace = true
 nscripter-formats.workspace = true
 nscripter-vm.workspace = true
+image.workspace = true
+ab_glyph.workspace = true
+encoding_rs.workspace = true
+sha2.workspace = true

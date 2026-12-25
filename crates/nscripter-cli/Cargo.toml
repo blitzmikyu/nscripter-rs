@@ -8,11 +8,18 @@ license.workspace = true
 nscripter-core.workspace = true
 nscripter-formats.workspace = true
 nscripter-vm.workspace = true
+nscripter-runtime.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+image.workspace = true
 
 [[bin]]
 name = "nscripter-probe"
 path = "src/bin/nscripter_probe.rs"
+
+[[bin]]
+name = "nscripter-visual"
+path = "src/bin/nscripter_visual.rs"

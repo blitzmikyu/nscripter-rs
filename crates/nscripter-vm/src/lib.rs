@@ -17,3 +17,4 @@ pub mod lexer;
 pub mod script_model;
 pub mod transcript;
 pub mod vars;
+pub mod visual_sink;

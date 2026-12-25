@@ -28,6 +28,7 @@ use crate::lexer::{is_two_byte, Lexer, VarType, END_COMMA};
 use crate::script_model::ScriptBuffer;
 use crate::transcript::{Transcript, TranscriptEvent};
 use crate::vars::{Arrays, Variables};
+use crate::visual_sink::{ImageRef, NullSink, VisualSink};
 use nscripter_core::{NscripterError, Result};
 use std::collections::HashMap;
 
@@ -121,6 +122,11 @@ pub struct Machine<'a> {
     pub unknown_commands: Vec<String>,
     /// lines executed counter (harness statistics)
     pub steps: u64,
+    /// Visual operations sink — the presentation seam. The transcript
+    /// harness leaves the NullSink in place (zero behavioral change); the
+    /// runtime installs its scene model here. Notifications are additive:
+    /// transcript rows emit exactly as before regardless of sink type.
+    pub visual: Box<dyn VisualSink>,
 }
 
 /// Execution outcome for one dispatch.
@@ -158,6 +164,7 @@ impl<'a> Machine<'a> {
             virtual_ms: 0,
             unknown_commands: Vec::new(),
             steps: 0,
+            visual: Box::new(NullSink),
         }
     }
 
@@ -509,10 +516,12 @@ impl<'a> Machine<'a> {
             }
             match w {
                 Suspend::Clickwait => {
+                    self.visual.clickwait();
                     self.transcript.push(TranscriptEvent::Clickwait);
                     return Ok(Outcome::Suspend(Suspend::Clickwait));
                 }
                 Suspend::Newpage => {
+                    self.visual.newpage();
                     self.transcript.push(TranscriptEvent::Newpage);
                     return Ok(Outcome::Suspend(Suspend::Newpage));
                 }
@@ -526,6 +535,7 @@ impl<'a> Machine<'a> {
         // textgosub hook: if armed, text emission routes through the gosub —
         // the runtime surface concern; the transcript records the text
         // regardless since the oracle sees the same displayed glyphs.
+        self.visual.text(bytes);
         self.transcript.push(TranscriptEvent::Text {
             bytes: bytes.to_vec(),
         });
@@ -894,6 +904,8 @@ impl<'a> Machine<'a> {
                         .unwrap_or(0);
                     extra = format!(",{duration}");
                 }
+                let imgref = ImageRef::parse(&file);
+                self.visual.bg(&imgref);
                 self.transcript.push(TranscriptEvent::Command {
                     name: "bg".to_string(),
                     args: format!("{}\t{}{}", escape_ascii(&file), effect, extra),
@@ -906,20 +918,150 @@ impl<'a> Machine<'a> {
                 // duration unconsumed lexes it as a spurious text token (the
                 // Tsuki `print 10,500` divergence).
                 let effect = args_int!();
+                let mut duration_opt = None;
                 let mut render = effect.to_string();
                 if self.lex.end_status & END_COMMA != 0 {
                     let duration = args_int!();
+                    duration_opt = Some(duration);
                     render.push(',');
                     render.push_str(&duration.to_string());
                 }
+                self.visual.print(effect, duration_opt);
                 self.transcript.push(TranscriptEvent::Command {
                     name: "print".to_string(),
                     args: render,
                 });
                 Ok(Outcome::Continue)
             }
-            "lsp" | "lsph" | "lsp2" | "csp" | "vsp" | "amsp" | "msp" | "spclclk"
-            | "spreload" | "ld" | "cl" | "cell" | "sp_rgb_gradation"
+            // ---------- sprite surface: dedicated parsers feeding the visual sink ----------
+            "lsp" | "lsph" => {
+                // lsp no,file,x,y — the workhorse sprite load
+                let no = args_int!();
+                let file = args_str!();
+                let x = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                let y = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                let imgref = ImageRef::parse(&file);
+                self.visual.lsp(no, &imgref, x, y, word == "lsph");
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: format!("{},{},{},{}", no, escape_ascii(&file), x, y),
+                });
+                Ok(Outcome::Continue)
+            }
+            "lsp2" => {
+                let no = args_int!();
+                let file = args_str!();
+                let x = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                let y = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                let imgref = ImageRef::parse(&file);
+                self.visual.lsp2(no, &imgref, x, y);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: format!("{},{},{},{}", no, escape_ascii(&file), x, y),
+                });
+                Ok(Outcome::Continue)
+            }
+            "vsp" | "vsp2" => {
+                let no = args_int!();
+                let vis = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                self.visual.vsp(no, vis != 0);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: format!("{no},{vis}"),
+                });
+                Ok(Outcome::Continue)
+            }
+            "csp" | "csp2" => {
+                let no = args_int!();
+                self.visual.csp(no);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: no.to_string(),
+                });
+                Ok(Outcome::Continue)
+            }
+            "cell" => {
+                let no = args_int!();
+                let cell = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                self.visual.cell(no, cell);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: format!("{no},{cell}"),
+                });
+                Ok(Outcome::Continue)
+            }
+            "amsp" | "amsp2" => {
+                let no = args_int!();
+                let x = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                let y = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                self.visual.amsp(no, x, y);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: format!("{no},{x},{y}"),
+                });
+                Ok(Outcome::Continue)
+            }
+            "msp" | "msp2" => {
+                let no = args_int!();
+                let dx = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                let dy = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                self.visual.msp(no, dx, dy);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: format!("{no},{dx},{dy}"),
+                });
+                Ok(Outcome::Continue)
+            }
+            "cl" => {
+                // cl l|c|r|a[,effect] — plane letter is a bareword
+                let pos = self.skip_spaces_from(self.lex.next);
+                let plane = *self.script.bytes.get(pos).unwrap_or(&0);
+                // consume the bareword token
+                let mut p = pos;
+                while p < self.script.len()
+                    && (self.script.bytes[p].is_ascii_alphanumeric() || self.script.bytes[p] == b'_')
+                {
+                    p += 1;
+                }
+                self.lex.next = self.lex.check_comma(p);
+                let effect = if self.lex.end_status & END_COMMA != 0 {
+                    self.lex.read_int(&mut self.vars, &self.arrays).unwrap_or(0)
+                } else {
+                    0
+                };
+                self.visual.cl(plane, effect);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: format!("{},{effect}", plane as char),
+                });
+                Ok(Outcome::Continue)
+            }
+            "ld" => {
+                // ld l|c|r,file,effect
+                let pos = self.skip_spaces_from(self.lex.next);
+                let plane = *self.script.bytes.get(pos).unwrap_or(&0);
+                let mut p = pos;
+                while p < self.script.len()
+                    && (self.script.bytes[p].is_ascii_alphanumeric() || self.script.bytes[p] == b'_')
+                {
+                    p += 1;
+                }
+                self.lex.next = self.lex.check_comma(p);
+                let file = args_str!();
+                let effect = if self.lex.end_status & END_COMMA != 0 {
+                    self.lex.read_int(&mut self.vars, &self.arrays).unwrap_or(0)
+                } else {
+                    0
+                };
+                let imgref = ImageRef::parse(&file);
+                self.visual.ld(plane, &imgref, effect);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: format!("{},{},{}", plane as char, escape_ascii(&file), effect),
+                });
+                Ok(Outcome::Continue)
+            }
+            "spclclk" | "spreload" | "sp_rgb_gradation"
             | "getspsize" | "getsppos" | "getspmode" | "spstr" => {
                 self.consume_generic_args(&word)?;
                 Ok(Outcome::Continue)
@@ -994,9 +1136,95 @@ impl<'a> Machine<'a> {
             }
 
             // ---------- text/display config ----------
-            "setwindow" | "setwindow2" | "setwindow3" | "windoweffect" | "menusetwindow"
-            | "defaultspeed" | "textspeed" | "textspeeddefault" | "locate" | "textcolor"
-            | "erasetextwindow" | "textclear" | "texton" | "textoff" | "texthide"
+            "setwindow" => {
+                // setwindow x,y,lines_x,lines_y, font_w,font_h, speed,bold?,
+                // shadow?,rubylocate?,chrome?, ":a;chrome.jpg",chrome_x,chrome_y
+                // — corpus shape: 11 ints, tagged string, 2 ints. Parse
+                // leniently: consume ints while commas continue, then an
+                // optional string + trailing ints.
+                let mut ints = Vec::new();
+                let mut chrome = Vec::new();
+                let mut cx = 0;
+                let mut cy = 0;
+                for _ in 0..16 {
+                    let pos = self.skip_spaces_from(self.lex.next);
+                    self.lex.next = pos;
+                    let b = *self.script.bytes.get(pos).unwrap_or(&0);
+                    if b == b'"' || b == b'`' {
+                        if let Ok(s) = self.lex.read_str(&mut self.vars, &self.arrays) {
+                            chrome = s;
+                            // trailing chrome offsets
+                            if self.lex.end_status & END_COMMA != 0 {
+                                cx = self.lex.read_int(&mut self.vars, &self.arrays).unwrap_or(0);
+                            }
+                            if self.lex.end_status & END_COMMA != 0 {
+                                cy = self.lex.read_int(&mut self.vars, &self.arrays).unwrap_or(0);
+                            }
+                        }
+                        break;
+                    }
+                    if b.is_ascii_digit() || b == b'-' || b == b'%' || b == b'?' {
+                        if let Ok(v) = self.lex.read_int(&mut self.vars, &self.arrays) {
+                            ints.push(v);
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                    if self.lex.end_status & END_COMMA == 0 {
+                        break;
+                    }
+                }
+                let imgref = ImageRef::parse(&chrome);
+                self.visual.setwindow(&ints, &imgref, cx, cy);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: ints.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(","),
+                });
+                Ok(Outcome::Continue)
+            }
+            "textspeed" => {
+                let v = args_int!();
+                self.visual.textspeed(v);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: v.to_string(),
+                });
+                Ok(Outcome::Continue)
+            }
+            "erasetextwindow" => {
+                let v = args_int!();
+                self.visual.erasetextwindow(v);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: v.to_string(),
+                });
+                Ok(Outcome::Continue)
+            }
+            "locate" => {
+                let x = args_int!();
+                let y = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                self.visual.locate(x, y);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: format!("{x},{y}"),
+                });
+                Ok(Outcome::Continue)
+            }
+            "textcolor" => {
+                let c = args_str!();
+                let rgb = parse_color(&c);
+                self.visual.textcolor(rgb);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: escape_ascii(&c),
+                });
+                Ok(Outcome::Continue)
+            }
+            "setwindow2" | "setwindow3" | "windoweffect" | "menusetwindow"
+            | "defaultspeed" | "textspeeddefault"
+            | "textclear" | "texton" | "textoff" | "texthide"
             | "textshow" | "setcursor" | "getcursor" | "getcursorpos" | "getcursorpos2"
             | "indent" | "tateyoko" | "rubyon" | "rubyoff" | "roff" | "clickstr"
             | "windowback" | "windowchip" | "shadedistance" | "underline" | "zenkakko"
@@ -1134,6 +1362,27 @@ impl<'a> Machine<'a> {
                 Ok(Outcome::Continue)
             }
 
+            // ---------- game: define-block terminator ----------
+            // `game` ends define mode; execution continues at *start, NOT by
+            // falling through the file. Binary Pot is the witness: its define
+            // block is followed immediately by the *sysbtn/*text_lb subroutine
+            // region, yet the oracle's post-define execution begins with
+            // *start's setwindow/text rows. Tsuki/narcissu are insensitive
+            // because their *start labels immediately follow the define block
+            // (fall-through == jump). Non-existent *start degrades to
+            // fall-through (plaintext-fixture tolerance).
+            "game" => {
+                self.define_mode = false;
+                self.transcript.push(TranscriptEvent::Command {
+                    name: "game".to_string(),
+                    args: String::new(),
+                });
+                if let Ok(pos) = self.script.find_label("start") {
+                    self.lex.next = pos;
+                }
+                Ok(Outcome::Continue)
+            }
+
             // ---------- select family ----------
             "select" | "selnum" | "selgosub" | "csel" => self.cmd_select(&word),
 
@@ -1204,7 +1453,7 @@ impl<'a> Machine<'a> {
             | "repaint" | "humanorder"
             | "movie" | "mpegplay" | "avi" | "getversion" | "gettag" | "gettaglog"
             | "gettext" | "flushout" | "prnum" | "prnumclear" | "puttext" | "trap"
-            | "yesnobox" | "movemousecursor" | "game" | "menu_window" | "menu_full"
+            | "yesnobox" | "movemousecursor" | "menu_window" | "menu_full"
             | "menu_click_page" | "menu_click_def" | "menu_automode" | "lookbacksp"
             | "lookbackbutton" | "lookbackflush" | "layermessage" | "setlayer"
             | "sin" | "cos" | "tan" | "luacall" | "luasub" | "strsp" | "strsph"
@@ -1852,6 +2101,26 @@ impl<'a> Machine<'a> {
         }
         self.lex.next = p;
     }
+}
+
+/// Parse `#rrggbb` into RGB components. Tolerant: short/malformed input
+/// zero-fills, matching the warn-tolerance posture.
+fn parse_color(bytes: &[u8]) -> [u8; 3] {
+    fn nib(b: u8) -> u8 {
+        match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => 0,
+        }
+    }
+    let mut out = [0u8; 3];
+    if bytes.len() >= 7 && bytes[0] == b'#' {
+        for i in 0..3 {
+            out[i] = nib(bytes[1 + i * 2]) << 4 | nib(bytes[2 + i * 2]);
+        }
+    }
+    out
 }
 
 fn escape_ascii(bytes: &[u8]) -> String {
