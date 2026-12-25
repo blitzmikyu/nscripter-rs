@@ -382,9 +382,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "image",
  "nscripter-core",
  "nscripter-formats",
+ "nscripter-runtime",
  "nscripter-vm",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -400,8 +403,11 @@ dependencies = [
 name = "nscripter-ffi"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "nscripter-core",
+ "nscripter-formats",
  "nscripter-runtime",
+ "nscripter-vm",
 ]
 
 [[package]]
@@ -418,9 +424,13 @@ dependencies = [
 name = "nscripter-runtime"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
+ "encoding_rs",
+ "image",
  "nscripter-core",
  "nscripter-formats",
  "nscripter-vm",
+ "sha2",
 ]
 
 [[package]]

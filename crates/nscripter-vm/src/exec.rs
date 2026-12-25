@@ -991,20 +991,31 @@ impl<'a> Machine<'a> {
                 Ok(Outcome::Continue)
             }
             "amsp" | "amsp2" => {
+                // amsp no,x,y[,alpha] — narcissu's amsp 0,%x,%y,255 carries
+                // the alpha write; a 3-arg parse orphans it as text.
                 let no = args_int!();
                 let x = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
                 let y = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                let mut alpha = None;
+                if self.lex.end_status & END_COMMA != 0 {
+                    alpha = Some(self.lex.read_int(&mut self.vars, &self.arrays).unwrap_or(255));
+                }
                 self.visual.amsp(no, x, y);
                 self.transcript.push(TranscriptEvent::Command {
                     name: word.clone(),
                     args: format!("{no},{x},{y}"),
                 });
+                let _ = alpha;
                 Ok(Outcome::Continue)
             }
             "msp" | "msp2" => {
                 let no = args_int!();
                 let dx = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
                 let dy = if self.lex.end_status & END_COMMA != 0 { args_int!() } else { 0 };
+                // msp can likewise carry trailing alpha in some forms
+                if self.lex.end_status & END_COMMA != 0 {
+                    let _ = self.lex.read_int(&mut self.vars, &self.arrays);
+                }
                 self.visual.msp(no, dx, dy);
                 self.transcript.push(TranscriptEvent::Command {
                     name: word.clone(),
@@ -1150,6 +1161,10 @@ impl<'a> Machine<'a> {
                     let pos = self.skip_spaces_from(self.lex.next);
                     self.lex.next = pos;
                     let b = *self.script.bytes.get(pos).unwrap_or(&0);
+                    // hard terminators: newline/colon/comment end the command
+                    if b == 0 || b == b'\n' || b == b':' || b == b';' {
+                        break;
+                    }
                     if b == b'"' || b == b'`' {
                         if let Ok(s) = self.lex.read_str(&mut self.vars, &self.arrays) {
                             chrome = s;
@@ -1163,7 +1178,13 @@ impl<'a> Machine<'a> {
                         }
                         break;
                     }
-                    if b.is_ascii_digit() || b == b'-' || b == b'%' || b == b'?' {
+                    // color literal `#rrggbb` — a valid trailing argument in
+                    // some define-block forms; consume as a string term
+                    if b == b'#' {
+                        if let Ok(_s) = self.lex.read_str(&mut self.vars, &self.arrays) {
+                            // consumed; continue checking comma continuation
+                        }
+                    } else if b.is_ascii_digit() || b == b'-' || b == b'%' || b == b'?' {
                         if let Ok(v) = self.lex.read_int(&mut self.vars, &self.arrays) {
                             ints.push(v);
                         } else {
@@ -1231,6 +1252,36 @@ impl<'a> Machine<'a> {
             | "kinsoku" | "setkinsoku" | "linepage" | "pagetag" | "humanz"
             | "selectcolor" | "menuselectcolor" | "lookbackcolor" => {
                 self.consume_generic_args(&word)?;
+                Ok(Outcome::Continue)
+            }
+
+            // cmp %dest,lhs,rhs — three-way comparison writing -1/0/1 into
+            // the destination variable. Numeric or string comparison by
+            // operand shape. Binary Pot's system-screen framework routes
+            // almost all branching through cmp+if chains.
+            "cmp" => {
+                let dest = self.read_var_ref()?;
+                // detect string comparison by the lhs leading byte
+                let pos = self.skip_spaces_from(self.lex.next);
+                let b = *self.script.bytes.get(pos).unwrap_or(&0);
+                let result = if b == b'"' || b == b'$' || b == b'`' {
+                    let lhs = self.lex.read_str(&mut self.vars, &self.arrays)?;
+                    let rhs = self.lex.read_str(&mut self.vars, &self.arrays)?;
+                    compare_bytes(&lhs, &rhs)
+                } else {
+                    let lhs = self.lex.read_int(&mut self.vars, &self.arrays)?;
+                    let rhs = self.lex.read_int(&mut self.vars, &self.arrays)?;
+                    match lhs.cmp(&rhs) {
+                        std::cmp::Ordering::Less => -1,
+                        std::cmp::Ordering::Equal => 0,
+                        std::cmp::Ordering::Greater => 1,
+                    }
+                };
+                self.set_var_int(&dest, result, 0);
+                self.transcript.push(TranscriptEvent::Command {
+                    name: "cmp".to_string(),
+                    args: String::new(),
+                });
                 Ok(Outcome::Continue)
             }
 
@@ -1466,7 +1517,7 @@ impl<'a> Machine<'a> {
             | "automode_time" | "autosaveoff" | "bar" | "barclear" | "bcursor" | "bdef"
             | "bdown" | "bgcopy" | "bgcpy" | "bgmfadein" | "bgmfadeout" | "bgmonce"
             | "bgmstop" | "blt" | "br" | "bsp" | "btrans"
-            | "checkkey" | "click" | "clickvoice" | "cmp" | "cselgoto"
+            | "checkkey" | "click" | "clickvoice" | "cselgoto"
             | "csp2" | "definereset" | "delay" | "deletescreenshot" | "draw" | "drawbg"
             | "drawbg2" | "drawclear" | "drawfill" | "drawsp" | "drawsp2" | "drawsp3"
             | "drawtext" | "dwaveload" | "exec_dll" | "existspbtn" | "getbgmvol"
@@ -1582,10 +1633,13 @@ impl<'a> Machine<'a> {
                     }
                     return Ok(Outcome::Continue);
                 }
-                // tolerance: unknown command-position token — warn and skip
-                self.transcript.push(TranscriptEvent::WarnUnknown {
-                    token: word.clone(),
-                });
+                // tolerance: unknown command-position token — warn and skip.
+                // Transcript shape: the reference prints the error to stderr
+                // but the command never dispatches, so no transcript row
+                // exists on the oracle side. Binary Pot is the witness: its
+                // English text lines are ascii-leading and hit this path
+                // hundreds of times; carrying rows here desyncs the diff.
+                // The QA log in unknown_commands preserves visibility.
                 self.unknown_commands.push(word);
                 // skip remainder of the token's arguments: to EOL or ':'
                 let mut p = self.lex.next;
