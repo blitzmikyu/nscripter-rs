@@ -140,6 +140,14 @@ pub trait VisualSink: std::any::Any {
     /// Inline `!s/!w/!d` commands remain embedded in the byte stream.
     fn text(&mut self, _bytes: &[u8]) {}
 
+    /// Text emission with the proportionality flag (END_1BYTE_CHAR parity):
+    /// true when the token is backtick-led or the game runs in english mode.
+    /// Default implementation forwards to `text` for sinks written before
+    /// the flag existed.
+    fn text_prop(&mut self, bytes: &[u8], _proportional: bool) {
+        self.text(bytes);
+    }
+
     /// Clickwait/newpage resolution points — the typewriter pauses here.
     fn clickwait(&mut self) {}
     fn newpage(&mut self) {}

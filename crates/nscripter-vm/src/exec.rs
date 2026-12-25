@@ -127,6 +127,10 @@ pub struct Machine<'a> {
     /// runtime installs its scene model here. Notifications are additive:
     /// transcript rows emit exactly as before regardless of sink type.
     pub visual: Box<dyn VisualSink>,
+    /// english mode (`english` in the define block): `>`-led lines parse as
+    /// 1byte proportional text, and string-sprite space stripping inverts.
+    /// Backtick-led lines are 1byte in every language mode.
+    pub english_mode: bool,
 }
 
 /// Execution outcome for one dispatch.
@@ -165,6 +169,7 @@ impl<'a> Machine<'a> {
             unknown_commands: Vec::new(),
             steps: 0,
             visual: Box::new(NullSink),
+            english_mode: false,
         }
     }
 
@@ -362,6 +367,15 @@ impl<'a> Machine<'a> {
         let mut out: Vec<u8> = Vec::new();
         let mut wait: Option<Suspend> = None;
         let len = bytes.len();
+        // END_1BYTE_CHAR parity (ENABLE_1BYTE_CHAR oracle build): a text token
+        // is proportional when
+        //   - the line is backtick-led (every language mode), or
+        //   - english_mode is armed (the define-section `english` command) —
+        //     this covers both `>`-led lines and ordinary text lines, which
+        //     the reference flags END_1BYTE_CHAR wholesale in english mode.
+        // Detected once at the leading byte; the backtick itself is consumed
+        // below without emission.
+        let one_byte = bytes.get(pos) == Some(&b'`') || self.english_mode;
         'outer: while p < len {
             let ch = bytes[p];
             if ch == b'\n' || ch == 0 {
@@ -420,6 +434,31 @@ impl<'a> Machine<'a> {
                     p = q;
                     let s = self.vars.get_str(no).to_vec();
                     out.extend_from_slice(&s);
+                }
+                b'>' if self.english_mode && p == pos => {
+                    // english-mode `>`-led line: the angle bracket is a mode
+                    // marker, not text — consume it and emit the remainder
+                    // literally (tabs stripped, per the reference reader).
+                    p += 1;
+                    while p < len && bytes[p] != b'\n' {
+                        let cb = bytes[p];
+                        if cb == b'@' || cb == b'\\' {
+                            break;
+                        }
+                        if cb == b'\t' {
+                            p += 1;
+                            continue;
+                        }
+                        if is_two_byte(cb) && p + 1 < len {
+                            out.push(cb);
+                            out.push(bytes[p + 1]);
+                            p += 2;
+                        } else {
+                            out.push(cb);
+                            p += 1;
+                        }
+                    }
+                    continue;
                 }
                 b'`' => {
                     // english-mode literal text. The leading backtick marks
@@ -485,7 +524,7 @@ impl<'a> Machine<'a> {
         }
 
         if !out.is_empty() {
-            self.emit_text(&out)?;
+            self.emit_text_prop(&out, one_byte)?;
         }
         // newline consumption
         if p < len && bytes[p] == b'\n' {
@@ -540,10 +579,14 @@ impl<'a> Machine<'a> {
     }
 
     fn emit_text(&mut self, bytes: &[u8]) -> Result<()> {
+        self.emit_text_prop(bytes, false)
+    }
+
+    fn emit_text_prop(&mut self, bytes: &[u8], proportional: bool) -> Result<()> {
         // textgosub hook: if armed, text emission routes through the gosub —
         // the runtime surface concern; the transcript records the text
         // regardless since the oracle sees the same displayed glyphs.
-        self.visual.text(bytes);
+        self.visual.text_prop(bytes, proportional);
         self.transcript.push(TranscriptEvent::Text {
             bytes: bytes.to_vec(),
         });
@@ -1398,7 +1441,11 @@ impl<'a> Machine<'a> {
             | "effectcut" | "effectblank" | "maxkaisoupage" | "savedir"
             | "defaultfont" | "textgosub" | "pretextgosub" | "loadgosub"
             | "defsub" | "clickvoice" | "transmode" | "rmode" | "skipoff" => {
-                if word == "textgosub" {
+                if word == "english" {
+                    // ScriptParser::englishCommand — define-section mode flag.
+                    self.english_mode = true;
+                    self.consume_generic_args(&word)?;
+                } else if word == "textgosub" {
                     let label = args_str!();
                     self.textgosub_label =
                         Some(String::from_utf8_lossy(&label).trim_start_matches('*').to_string());

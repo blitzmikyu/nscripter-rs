@@ -194,11 +194,15 @@ impl VisualSink for VisualCore {
     }
 
     fn text(&mut self, bytes: &[u8]) {
+        self.text_prop(bytes, false);
+    }
+
+    fn text_prop(&mut self, bytes: &[u8], proportional: bool) {
         if self.newpage_pending {
             self.newpage_pending = false;
             self.textwin.clear();
         }
-        self.textwin.emit(bytes);
+        self.textwin.emit_prop(bytes, proportional);
     }
 
     fn clickwait(&mut self) {
