@@ -201,10 +201,20 @@ are the remaining spend.
 - Tsuki gate: zero-diff 58,770/58,770 oracle rows.
 - Narcissu gate: zero-diff 10,294/10,294 oracle rows.
 - Binary Pot: zero-diff through 1,235 rows and counting.
-- Visual: narcissu boots, renders, accepts input-driven progression
-  through 4,000 frames.
+- Visual validation:
+  - **narcissu boots** — correct title screen, correct sparse narrative
+    pages in-game, input-driven progression through 4,000 frames.
+  - **Tsuki boots** — the August framework surface exercised end-to-end:
+    system/config screens render with sprite chrome, background art, and
+    JP text through the real font pipeline (the heaviest framework-driven
+    scripting pattern in the corpus). Composition imperfections remain
+    (color-key artifacts, some cell-grid sprites render as solid blocks —
+    the `:c` grid semantics need one more exactness pass).
 
 Commits this session (nscripter-rs repo):
 1. `012d42c` divergence tail CLOSED: Tsuki zero-diff 58,770 rows
 2. `6b33c7f` phase-2 core: visual pipeline + session boundary
 3. `a211cce` oracle-diff iteration: cmp, tolerance-shape, amsp alpha
+4. `f693f1a` visual correctness: textgosub hook path page-turn fix
+5. `a68a6c4` phase-2 boundary report final state
+6. `058306a` resource resolution: archive pad disambiguation
