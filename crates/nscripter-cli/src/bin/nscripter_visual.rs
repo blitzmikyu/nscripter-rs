@@ -98,17 +98,25 @@ fn main() -> Result<()> {
         }
         if events.waiting_input {
             last_wait_frames += 1;
-            // capture at the first frame of each wait — semantic beat
+            // capture at the first frame of each wait — semantic beat.
+            // Beats are numbered to match the oracle framedump instrumentation:
+            // capture index == oracle preclick count (1-based), raw RGBA rows
+            // in frame-NNNNN.rgba for the pixel-level differential harness.
             if last_wait_frames == 1 && captures < capture_limit {
-                let hash = session.framebuffer().sha256_hex();
+                let fb = session.framebuffer();
+                let hash = fb.sha256_hex();
                 let png_path = out_dir.join(format!("capture-{:02}-f{}.png", captures, session.frames()));
-                write_png(session.framebuffer(), &png_path)?;
+                write_png(fb, &png_path)?;
+                let raw_path = out_dir.join(format!("frame-{:05}.rgba", captures + 1));
+                std::fs::write(&raw_path, &fb.rgba)?;
                 evidence.push(serde_json::json!({
                     "event": "capture",
                     "index": captures,
                     "frame": session.frames(),
                     "sha256": hash,
+                    "fnv64": fnv64_hex(&fb.rgba),
                     "png": png_path.file_name().unwrap().to_string_lossy(),
+                    "rgba": raw_path.file_name().unwrap().to_string_lossy(),
                 }));
                 captures += 1;
             }
@@ -162,5 +170,17 @@ fn write_png(fb: &nscripter_runtime::compositor::Framebuffer, path: &std::path::
         .save(path)
         .map_err(|e| anyhow::anyhow!("png write failed: {e}"))?;
     Ok(())
+}
+
+/// fnv1a-64 over the raw frame bytes — the same hash the oracle framedump
+/// instrumentation emits into frames.jsonl, so hash-level comparison is a
+/// one-line join on frame number.
+fn fnv64_hex(data: &[u8]) -> String {
+    let mut h: u64 = 1469598103934665603;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    format!("{h:016x}")
 }
 
