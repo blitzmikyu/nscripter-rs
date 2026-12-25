@@ -226,6 +226,12 @@ impl<'a> Lexer<'a> {
 
     /// parseInt: `%var`, `?array[..]`, numeric literal, or numalias.
     /// Returns (value, newpos).
+    ///
+    /// Whitespace tolerance: the reference scanner skips spaces not just
+    /// before the term but *inside* compound variable references — `% 5`,
+    /// `%%0`, and digit runs with no internal spaces all occur in corpus
+    /// scripts (`if %0=  0` in Tsuki). Numbers themselves never contain
+    /// internal whitespace; the tolerance applies after the sigils.
     pub fn parse_int(
         &mut self,
         pos: usize,
@@ -235,7 +241,13 @@ impl<'a> Lexer<'a> {
         let pos = self.skip_space_bytes(pos);
         let b = self.byte(pos);
         if b == b'%' {
-            let (no, pos) = self.parse_int(pos + 1, vars, arrays)?;
+            // `%n` reads variable n. `%%n` is double indirection: the variable
+            // number is itself read from variable n (variable-indexed-by-
+            // variable) — the reference's parseInt recurses one level.
+            let indirect = self.byte(pos + 1) == b'%';
+            let inner = if indirect { pos + 2 } else { pos + 1 };
+            let (idx_no, pos) = self.parse_int(inner, vars, arrays)?;
+            let no = if indirect { vars.get_int(idx_no) } else { idx_no };
             self.current_variable.vtype = VarType::Int;
             self.current_variable.var_no = no;
             return Ok((vars.get_int(no), pos));

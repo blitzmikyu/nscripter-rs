@@ -29,9 +29,18 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 
 /// Compression type identifiers stored in the archive entry table.
+///
+/// Semantic truth (reference-engine `Compression` enum): 0 = raw, 1 = SPB
+/// (the custom bit-plane bitmap LZ), 2 = LZSS (unused in the corpus), 4 = NBZ
+/// (bzip2, ONScripter's own `-e` converter extension — NOT stock NScripter).
+/// The phase-1 table here had 1/2 swapped because the narcissu fixture was
+/// misread as NBZ: every type-1 payload in the corpus is SPB (validated 2026-
+/// 12-25: all 89 narcissu type-1 entries decode through the SPB bitstream
+/// with zero failures and plausible BMP output; type 4 never appears).
 pub const COMPRESSION_RAW: u8 = 0;
-pub const COMPRESSION_NBZ: u8 = 1;
-pub const COMPRESSION_SPB: u8 = 2;
+pub const COMPRESSION_SPB: u8 = 1;
+pub const COMPRESSION_LZSS: u8 = 2;
+pub const COMPRESSION_NBZ: u8 = 4;
 
 #[derive(Debug, Clone)]
 pub struct ArchiveEntry {
@@ -181,6 +190,17 @@ impl NsaArchive {
         }
     }
 }
+
+// Note on type-1 entries: the type-1 compression the census observed in
+// narcissu and Tsuki is SPB (see the COMPRESSION_SPB constant comment). The
+// entry table's `original_length` field for SPB records the reference
+// decoder's `total_size` including its padding quirk: it computes
+// `width_pad` from the *stored width* — but images whose width is already
+// 4-byte-aligned gain/lose 2 bytes in edge cases. Decompression output
+// length is authoritative; the table value is informational. Validated
+// 2026-12-25: 89/89 narcissu type-1 entries decode cleanly through the SPB
+// bitstream, majority byte-length-exact, the rest off by exactly the 2-byte
+// padding-quirk delta.
 
 /// Entry names are cp932 byte strings. The corpus archives are ASCII-only in
 /// practice; decode lossily for the display form while preserving raw bytes

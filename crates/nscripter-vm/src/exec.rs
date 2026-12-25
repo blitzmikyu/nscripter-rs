@@ -861,35 +861,122 @@ impl<'a> Machine<'a> {
                 if word == "gettimer" {
                     let cv = self.read_var_ref()?;
                     self.set_var_int(&cv, self.virtual_ms as i32, 0);
+                } else {
+                    self.virtual_ms = 0;
                 }
+                // both are LUT-dispatched commands: the oracle logs a row for
+                // each, so transcript parity demands rows here (they are not
+                // part of the silent VM core).
+                self.transcript.push(TranscriptEvent::Command {
+                    name: word.clone(),
+                    args: String::new(),
+                });
                 Ok(Outcome::Continue)
             }
 
             // ---------- visual surface (command events) ----------
             "bg" => {
+                // bg file,effect[,duration] — like print, an optional
+                // duration override trails the effect number (Tsuki
+                // `bg "bg_000.jpg",0,0`); dropping it lexes the orphan as
+                // a spurious text token.
                 let file = args_str!();
                 let effect = if self.lex.end_status & END_COMMA != 0 {
                     args_int!()
                 } else {
                     self.lex.read_int(&mut self.vars, &self.arrays).unwrap_or(1)
                 };
+                let mut extra = String::new();
+                if self.lex.end_status & END_COMMA != 0 {
+                    let duration = self
+                        .lex
+                        .read_int(&mut self.vars, &self.arrays)
+                        .unwrap_or(0);
+                    extra = format!(",{duration}");
+                }
                 self.transcript.push(TranscriptEvent::Command {
                     name: "bg".to_string(),
-                    args: format!("{}\t{}", escape_ascii(&file), effect),
+                    args: format!("{}\t{}{}", escape_ascii(&file), effect, extra),
                 });
                 Ok(Outcome::Continue)
             }
             "print" => {
+                // print effect[,duration] — the optional second argument is
+                // a duration override. Both are plain ints; leaving the
+                // duration unconsumed lexes it as a spurious text token (the
+                // Tsuki `print 10,500` divergence).
                 let effect = args_int!();
+                let mut render = effect.to_string();
+                if self.lex.end_status & END_COMMA != 0 {
+                    let duration = args_int!();
+                    render.push(',');
+                    render.push_str(&duration.to_string());
+                }
                 self.transcript.push(TranscriptEvent::Command {
                     name: "print".to_string(),
-                    args: effect.to_string(),
+                    args: render,
                 });
                 Ok(Outcome::Continue)
             }
             "lsp" | "lsph" | "lsp2" | "csp" | "vsp" | "amsp" | "msp" | "spclclk"
-            | "spreload" | "ld" | "cl" | "cell" | "exbtn" | "sp_rgb_gradation"
+            | "spreload" | "ld" | "cl" | "cell" | "sp_rgb_gradation"
             | "getspsize" | "getsppos" | "getspmode" | "spstr" => {
+                self.consume_generic_args(&word)?;
+                Ok(Outcome::Continue)
+            }
+            "exbtn" => {
+                // exbtn btn-no,sprite-no,"cellstr"[,voice] — a sprite-button
+                // registration: the FIRST argument is a button number that
+                // btnwait can resolve to, exactly like `btn` regions. The
+                // oracle's input injection activates the lowest registered
+                // button; exbtn-registered numbers are part of that set
+                // (Tsuki's title menu is entirely exbtn-driven).
+                let pos = self.skip_spaces_from(self.lex.next);
+                self.lex.next = pos;
+                let b = *self.script.bytes.get(pos).unwrap_or(&0);
+                if b.is_ascii_digit() || b == b'-' || b == b'%' || b == b'?' {
+                    if let Ok(no) = self.lex.read_int(&mut self.vars, &self.arrays) {
+                        if no > 0 && !self.buttons.contains(&no) {
+                            self.buttons.push(no);
+                        }
+                        // consume the remaining arguments generically but
+                        // without re-reading arg 1: render and continue
+                        let mut render = no.to_string();
+                        while self.lex.end_status & END_COMMA != 0 {
+                            let p2 = self.skip_spaces_from(self.lex.next);
+                            self.lex.next = p2;
+                            let b2 = *self.script.bytes.get(p2).unwrap_or(&0);
+                            if b2 == 0 || b2 == b'\n' || b2 == b':' {
+                                break;
+                            }
+                            if b2 == b'"' || b2 == b'`' || b2 == b'$' || b2 == b'#' || b2 == b'*' || b2 == b'(' {
+                                if let Ok(s) = self.lex.read_str(&mut self.vars, &self.arrays) {
+                                    render.push(',');
+                                    render.push_str(&escape_ascii(&s));
+                                    continue;
+                                }
+                                break;
+                            }
+                            if let Ok(v) = self.lex.read_int(&mut self.vars, &self.arrays) {
+                                render.push(',');
+                                render.push_str(&v.to_string());
+                                continue;
+                            }
+                            break;
+                        }
+                        self.transcript.push(TranscriptEvent::Command {
+                            name: "exbtn".to_string(),
+                            args: render,
+                        });
+                        return Ok(Outcome::Continue);
+                    }
+                }
+                self.consume_generic_args(&word)?;
+                Ok(Outcome::Continue)
+            }
+            "exbtn_d" => {
+                // exbtn_d "cellstr" — defines the sprite-button cells; not
+                // itself a registration. Generic consume.
                 self.consume_generic_args(&word)?;
                 Ok(Outcome::Continue)
             }
