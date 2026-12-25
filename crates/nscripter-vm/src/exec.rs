@@ -494,6 +494,16 @@ impl<'a> Machine<'a> {
         self.lex.next = p;
 
         if let Some(w) = wait {
+            // the visual sink learns about the wait at scan time regardless
+            // of which execution path resolves it — the text window's
+            // page-turn semantics are presentation-layer state, and the
+            // textgosub hook path (narcissu's backlog hook) must not bypass
+            // them.
+            match w {
+                Suspend::Clickwait => self.visual.clickwait(),
+                Suspend::Newpage => self.visual.newpage(),
+                _ => {}
+            }
             // textgosub: when armed, clickwait/newpage first gosubs into the
             // textgosub label (the lookback/backlog logging hook) before the
             // wait resolves. The gosub frame returns to the wait position.
@@ -516,12 +526,10 @@ impl<'a> Machine<'a> {
             }
             match w {
                 Suspend::Clickwait => {
-                    self.visual.clickwait();
                     self.transcript.push(TranscriptEvent::Clickwait);
                     return Ok(Outcome::Suspend(Suspend::Clickwait));
                 }
                 Suspend::Newpage => {
-                    self.visual.newpage();
                     self.transcript.push(TranscriptEvent::Newpage);
                     return Ok(Outcome::Suspend(Suspend::Newpage));
                 }
